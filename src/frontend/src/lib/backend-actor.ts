@@ -1,10 +1,61 @@
 import { useInternetIdentity } from "@caffeineai/core-infrastructure";
 import { useRef } from "react";
+import envJson from "../../env.json";
 import { type Backend, createActor } from "../backend";
 
 const env = (import.meta as unknown as { env: Record<string, string> }).env;
 const USE_MOCK = env.VITE_USE_MOCK === "true";
-const CANISTER_ID = env.VITE_CANISTER_ID_BACKEND ?? "";
+
+/**
+ * Resolves the backend canister ID using the following priority:
+ * 1. env.json backend_canister_id  (populated at deployment time by the platform)
+ * 2. import.meta.env.CANISTER_ID_BACKEND  (set via vite-plugin-environment)
+ * 3. import.meta.env.VITE_CANISTER_ID_BACKEND  (legacy fallback)
+ * Throws a clear error if no valid canister ID is found.
+ */
+function isValidCanisterId(value: string | undefined | null): value is string {
+  return (
+    typeof value === "string" &&
+    value.length > 0 &&
+    value !== "undefined" &&
+    value !== "null"
+  );
+}
+
+function resolveCanisterId(): string {
+  // 1. env.json (populated at deployment time by the platform)
+  const fromEnvJson = (envJson as Record<string, string>).backend_canister_id;
+  if (isValidCanisterId(fromEnvJson)) return fromEnvJson;
+
+  // 2. Platform runtime injection via window.__caffeine__ (primary runtime mechanism)
+  const caffeine = (window as unknown as Record<string, Record<string, string>>)
+    .__caffeine__;
+  if (isValidCanisterId(caffeine?.backendCanisterId))
+    return caffeine.backendCanisterId;
+  if (isValidCanisterId(caffeine?.CANISTER_ID_BACKEND))
+    return caffeine.CANISTER_ID_BACKEND;
+
+  // 3. Alternative runtime injection via window.__env__
+  const winEnv = (window as unknown as Record<string, Record<string, string>>)
+    .__env__;
+  if (isValidCanisterId(winEnv?.CANISTER_ID_BACKEND))
+    return winEnv.CANISTER_ID_BACKEND;
+  if (isValidCanisterId(winEnv?.backend_canister_id))
+    return winEnv.backend_canister_id;
+
+  // 4. Build-time env vars (work when vite-plugin-environment is properly configured)
+  const fromImportMeta = env.CANISTER_ID_BACKEND;
+  if (isValidCanisterId(fromImportMeta)) return fromImportMeta;
+
+  const fromVitePrefix = env.VITE_CANISTER_ID_BACKEND;
+  if (isValidCanisterId(fromVitePrefix)) return fromVitePrefix;
+
+  throw new Error(
+    "Backend canister ID could not be resolved. " +
+      "Expected window.__caffeine__.backendCanisterId or window.__env__.CANISTER_ID_BACKEND " +
+      "to be set at runtime by the platform.",
+  );
+}
 
 // No-op file handlers (no object storage in use)
 async function uploadFile(): Promise<Uint8Array> {
@@ -53,7 +104,8 @@ export function getAnonymousActor(): Backend {
     return _anonymousActor;
   }
   if (!_anonymousActor) {
-    _anonymousActor = createActor(CANISTER_ID, uploadFile, downloadFile);
+    const canisterId = resolveCanisterId();
+    _anonymousActor = createActor(canisterId, uploadFile, downloadFile);
   }
   return _anonymousActor;
 }
@@ -74,8 +126,9 @@ export function useActor(): { actor: Backend | null; isFetching: boolean } {
 
   if (identity !== prevIdentityRef.current) {
     prevIdentityRef.current = identity;
+    const canisterId = resolveCanisterId();
     if (identity) {
-      actorRef.current = createActor(CANISTER_ID, uploadFile, downloadFile, {
+      actorRef.current = createActor(canisterId, uploadFile, downloadFile, {
         agentOptions: { identity },
       });
     } else {
